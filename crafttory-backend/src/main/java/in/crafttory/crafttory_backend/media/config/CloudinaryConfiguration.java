@@ -4,13 +4,16 @@ import com.cloudinary.Cloudinary;
 import com.cloudinary.utils.ObjectUtils;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 
 @Configuration
 public class CloudinaryConfiguration {
     @Bean
-    CloudinaryCredentials cloudinaryCredentials() {
-        return new CloudinaryCredentials(environmentValue("CLOUDINARY_CLOUD_NAME"),
-                environmentValue("CLOUDINARY_API_KEY"), environmentValue("CLOUDINARY_API_SECRET"));
+    CloudinaryCredentials cloudinaryCredentials(Environment environment) {
+        return new CloudinaryCredentials(
+                environment.getProperty("CLOUDINARY_CLOUD_NAME", ""),
+                environment.getProperty("CLOUDINARY_API_KEY", ""),
+                environment.getProperty("CLOUDINARY_API_SECRET", ""));
     }
 
     @Bean
@@ -20,10 +23,5 @@ public class CloudinaryConfiguration {
                 "api_key", credentials.apiKey(),
                 "api_secret", credentials.apiSecret(),
                 "secure", true));
-    }
-
-    private String environmentValue(String name) {
-        String value = System.getenv(name);
-        return value == null ? "" : value;
     }
 }

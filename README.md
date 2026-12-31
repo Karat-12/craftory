@@ -38,7 +38,7 @@ npm run dev
 Open `http://localhost:3000`.
 
 ### Backend
-Set the required environment variables in the backend terminal. Flyway runs on startup, so do not point this at `crafttory_db` until applying the prepared migrations there is explicitly approved. The runtime role and Flyway migration-owner role should be separate; the runtime role must not own the snapshot tables or have DDL/trigger-alter privileges.
+Run the backend with `crafttory-backend` as the working directory. Spring Boot imports the optional `.env` file from that directory; process environment variables may also be used. Flyway runs on startup, so do not point this at `crafttory_db` until applying the prepared migrations there is explicitly approved. The runtime role and Flyway migration-owner role must be separate, and the migration credentials are mandatory.
 
 ```powershell
 cd crafttory-backend
@@ -54,18 +54,20 @@ $env:CRAFTTORY_ADMIN_EMAIL = "<initial-admin-email>"
 $env:CRAFTTORY_ADMIN_PASSWORD = "<at-least-12-characters>"
 .\mvnw.cmd spring-boot:run
 ```
-The API runs on `http://localhost:8080` unless configured otherwise. Admin bootstrap variables are optional as a group; when supplied, they create an initial ADMIN with a BCrypt-hashed password if that email is not already present.
+The API runs on `http://localhost:8080` unless configured otherwise. Admin bootstrap variables are optional as a group; when supplied, they create an initial ADMIN with a BCrypt-hashed password if that email is not already present. Flyway stores its history in the separately permissioned `crafttory_flyway` schema; a DBA must provision the schemas and grants described in [local-database-permissions.sql](docs/local-database-permissions.sql) before running migrations. The runtime role must not own the database or have access to Flyway metadata.
 
 ### Development-only catalogue samples
 `crafttory-backend/src/main/resources/db/dev-seed.sql` contains clearly labelled demo categories, products and a package with both product and custom components. The names and fixed amounts are illustrative placeholders, not approved catalogue data. The seed is not part of Flyway and is disabled by default.
 
-To opt in, first create and verify a separate local development database named exactly `crafttory_dev_db`. The `dev` profile requires explicit `DEV_DB_URL`, `DEV_DB_USERNAME` and `DEV_DB_PASSWORD`; it does not fall back to `crafttory_db`. Set `CRAFTTORY_DEV_SEED_MODE=always` to apply the idempotent demo seed after Flyway. The seed SQL itself rejects any database other than `crafttory_dev_db`; never use demo data as production catalogue content.
+To opt in, first create and verify a separate local development database named exactly `crafttory_dev_db`. The `dev` profile requires `DEV_DB_URL`, `DEV_DB_USERNAME`, `DEV_DB_PASSWORD`, `DEV_DB_FLYWAY_USERNAME` and `DEV_DB_FLYWAY_PASSWORD`; it does not fall back to `crafttory_db` or the runtime role for Flyway. Provision a private `crafttory_flyway` schema in that development database for migration history. Set `CRAFTTORY_DEV_SEED_MODE=always` to apply the idempotent demo seed after Flyway. The seed SQL itself rejects any database other than `crafttory_dev_db`; never use demo data as production catalogue content.
 
 ```powershell
 $env:SPRING_PROFILES_ACTIVE = "dev"
 $env:DEV_DB_URL = "jdbc:postgresql://localhost:5432/crafttory_dev_db"
 $env:DEV_DB_USERNAME = "<development-role>"
 $env:DEV_DB_PASSWORD = "<development-password>"
+$env:DEV_DB_FLYWAY_USERNAME = "<development-migration-role>"
+$env:DEV_DB_FLYWAY_PASSWORD = "<development-migration-password>"
 $env:CRAFTTORY_DEV_SEED_MODE = "always"
 .\mvnw.cmd spring-boot:run
 ```
@@ -83,7 +85,7 @@ Backend:
 ```
 
 ## Environment configuration
-Use `frontend/.env.example` as the template for `.env.local`. Spring Boot reads backend settings from process environment variables; `crafttory-backend/.env.example` is a reference template, not an automatically loaded dotenv file. Never commit populated environment files, database passwords, JWT secrets or third-party API keys.
+Use `frontend/.env.example` as the template for `.env.local`. Copy `crafttory-backend/.env.example` to `crafttory-backend/.env`; Spring Boot imports it when launched from the backend directory. The example file contains placeholders only. Never commit populated environment files, database passwords, JWT secrets or third-party API keys.
 
 The contact page reads its public email, phone and social links from `/api/v1/store-settings`. Admin catalogue and store settings changes are persisted through the protected backend APIs. V2 adds the singleton `store_settings` table; it is additive and must not be applied to the real database without explicit approval.
 
