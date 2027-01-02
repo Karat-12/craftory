@@ -7,6 +7,7 @@ import { useParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { ApiError, catalogApi } from "@/lib/api";
 import type { CatalogueItem } from "@/lib/contracts";
+import { catalogueAvailability, isCatalogueAvailable, isCatalogueUnavailable } from "@/lib/catalogue-display";
 import { useCart } from "@/components/cart-provider";
 
 export default function PackageDetailPage() {
@@ -22,19 +23,18 @@ function PackageDetail() {
   useEffect(() => {
     let active = true;
     catalogApi.package(slug).then((value) => { if (active) setItem(value); })
-      .catch((cause: unknown) => { if (active) setError(cause instanceof ApiError ? cause.message : "This gift edit is not available right now."); })
+      .catch((cause: unknown) => { if (active) setError(cause instanceof ApiError ? cause.message : "This gift hamper is not available right now."); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [slug]);
   if (loading) return <section className="detail-state"><div className="skeleton-detail" /><span className="eyebrow">Finding the details…</span></section>;
-  if (!item || error) return <section className="detail-state"><span className="eyebrow">A small pause</span><h1>We couldn’t find this gift edit.</h1><p>{error}</p><Link className="text-link" href="/packages">Back to gift edits <ArrowLeft size={16} /></Link></section>;
-  const quote = ["QUOTE", "QUOTE_ONLY"].includes(item.pricingType ?? item.pricingMode ?? "");
-  const price = item.price == null ? "Price on request" : new Intl.NumberFormat("en-IN", { style: "currency", currency: item.currencyCode || "INR", maximumFractionDigits: 0 }).format(Number(item.price));
+  if (!item || error) return <section className="detail-state"><span className="eyebrow">A small pause</span><h1>We couldn’t find this gift hamper.</h1><p>{error}</p><Link className="text-link" href="/packages">Back to gift hampers <ArrowLeft size={16} /></Link></section>;
   const image = item.imageUrl ?? item.image;
   const components = item.contents ?? item.components ?? item.packageItems ?? item.items ?? [];
-  const availability = item.availability ?? item.availabilityStatus ?? (item.available === true || item.isAvailable === true ? "Available" : item.available === false || item.isAvailable === false ? "Currently unavailable" : "");
+  const availability = catalogueAvailability(item);
+  const unavailable = isCatalogueUnavailable(item) || components.length === 0 || !isCatalogueAvailable(item);
   return <section className="detail-page">
-    <Link className="back-link" href="/packages"><ArrowLeft size={15} /> Gift edits</Link>
-    <div className="detail-layout"><div className={`detail-image ${image ? "has-image" : ""}`}>{image ? <Image src={image} alt={item.name} fill sizes="(max-width: 600px) 100vw, 55vw" unoptimized /> : <span>{item.name.slice(0, 1)}</span>}</div><div className="detail-copy"><span className="eyebrow">A considered gift edit</span><h1>{item.name}<em>.</em></h1><p>{item.description ?? "A thoughtful combination, gathered with care. Each detail can be discussed and made personal."}</p><div className="detail-price">{quote ? "Made to order · enquire" : price}</div>{availability && <div className="detail-availability">{availability}</div>}{components.length > 0 && <div className="contents-list"><span className="eyebrow">A little of what’s inside</span>{components.map((component, index) => <p key={component.id ?? `${component.name}-${index}`}><span>✳</span>{component.name}{component.quantityPerPackage && component.quantityPerPackage > 1 ? ` · ${component.quantityPerPackage}` : ""}</p>)}</div>}<p className="detail-disclaimer">{quote ? "We’ll be delighted to help with a personal quote." : "Price shown is indicative. We’ll confirm availability and details with you before anything is final."}</p><button className="button button-dark" onClick={() => add(item, "PACKAGE")}>Add to enquiry <Plus size={17} /></button><div className="detail-note">No payment needed · just tell us what you have in mind.</div><Link className="text-link" href="/enquiry">Continue to enquiry <ArrowUpRight size={16} /></Link></div></div>
+    <Link className="back-link" href="/packages"><ArrowLeft size={15} /> Gift hampers</Link>
+    <div className="detail-layout"><div className={`detail-image ${image ? "has-image" : "no-image"}`}>{image ? <Image src={image} alt={item.imageAlt || item.name} fill sizes="(max-width: 600px) 100vw, 55vw" unoptimized /> : <span className="catalog-art-fallback" aria-hidden="true"><span>A gift, gathered with care</span></span>}</div><div className="detail-copy"><span className="eyebrow">{components.length ? "A configured gift hamper" : "A hamper in preparation"}</span><h1>{item.name}<em>.</em></h1>{(item.description ?? item.shortDescription) && <p>{item.description ?? item.shortDescription}</p>}<div className="detail-price">Personalised quotation</div>{availability && <div className={`detail-availability ${unavailable ? "unavailable" : ""}`}>{availability}</div>}{components.length > 0 ? <div className="contents-list"><span className="eyebrow">Configured contents</span>{components.map((component, index) => { const quantity = component.quantityPerPackage ?? component.quantity ?? 1; return <p key={component.id ?? `${component.name}-${index}`}><span>✳</span><span>{component.name}{quantity > 1 ? ` · ${quantity}` : ""}{component.optional && <small>Optional component</small>}{component.description && <small>{component.description}</small>}{component.customizationDetails && <small>Personalisation: {component.customizationDetails}</small>}</span></p>; })}</div> : <p className="detail-note">The contents have not been configured yet, so this hamper is not currently available to enquire about.</p>}{components.length > 0 && !isCatalogueAvailable(item) && !isCatalogueUnavailable(item) && <p className="detail-note">The studio has not marked this hamper available for enquiries yet.</p>}<p className="detail-disclaimer">Choose your favourite gifts and submit your order request. We’ll contact you with a personalised quotation based on current availability and pricing.</p><button className="button button-dark" onClick={() => add(item, "PACKAGE")} disabled={unavailable}>Add to order request <Plus size={17} /></button><div className="detail-note">No payment needed · just tell us what you have in mind.</div><Link className="text-link" href="/enquiry">Continue to order request <ArrowUpRight size={16} /></Link></div></div>
   </section>;
 }

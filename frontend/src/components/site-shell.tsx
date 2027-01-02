@@ -6,8 +6,9 @@ import { useState } from "react";
 import { useCart } from "@/components/cart-provider";
 
 const navigation = [
-  { href: "/collections", label: "The collection" },
-  { href: "/packages", label: "Gift edits" },
+  { href: "/collections", label: "Shop gifts" },
+  { href: "/packages", label: "Gift hampers" },
+  { href: "/enquiry", label: "Custom gifting" },
   { href: "/about", label: "Our story" },
 ];
 
@@ -16,7 +17,7 @@ export function SiteHeader() {
   const { count } = useCart();
   return (
     <>
-      <div className="announcement">A little thoughtfulness, beautifully wrapped <span>✳</span> Made to order in India</div>
+      <div className="announcement">Thoughtful gifts, considered with care <span>✳</span> A gifting studio in India</div>
       <header className="site-header">
         <Link className="wordmark" href="/" aria-label="Crafttory home">crafttory<span>®</span></Link>
         <nav className="desktop-nav" aria-label="Main navigation">
@@ -39,9 +40,9 @@ export function SiteHeader() {
 
 export function SiteFooter() {
   return <footer className="site-footer">
-    <div><Link className="wordmark footer-mark" href="/">crafttory<span>®</span></Link><p>For the joy of giving<br />and being remembered.</p></div>
-    <div className="footer-links"><Link href="/collections">Shop the collection</Link><Link href="/packages">Gift edits</Link><Link href="/about">Our story</Link><Link href="/contact">Contact</Link></div>
-    <div className="footer-note">Thoughtfully considered.<br />Lovingly put together.<br /><small>© Crafttory</small></div>
+    <div><Link className="wordmark footer-mark" href="/">crafttory<span>®</span></Link><p>Thoughtfully considered.<br />Lovingly put together.</p></div>
+    <div className="footer-links"><Link href="/collections">Shop gifts</Link><Link href="/packages">Gift hampers</Link><Link href="/enquiry">Custom gifting</Link><Link href="/about">Our story</Link><Link href="/contact">Contact the studio</Link></div>
+    <div className="footer-note">For the joy of giving<br />and being remembered.<br /><small>© Crafttory</small></div>
   </footer>;
 }
 

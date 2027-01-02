@@ -1,10 +1,10 @@
 import { CatalogGrid } from "@/components/catalog";
 
-export const metadata = { title: "The collection | Crafttory" };
+export const metadata = { title: "Shop gifts" };
 
 export default function CollectionsPage() {
   return <section className="page-wrap">
-    <div className="page-intro"><span className="eyebrow">Objects with a little more meaning</span><h1>The <em>collection.</em></h1><p>Thoughtful pieces for all the ways we show up for one another. Each one is selected and described by our team.</p></div>
+    <div className="collection-hero"><div className="collection-hero-copy"><span className="eyebrow">Individual gifts · chosen with care</span><h1>Shop <em>gifts.</em></h1><p>Browse individual gifts added by the studio, from keepsakes to personal touches. Choose your favourites and gather them in one order request. We’ll contact you with a personalised quotation based on current availability and pricing.</p></div><div className="collection-hero-mark" aria-hidden="true"><span>chosen</span><strong>with care</strong></div></div>
     <CatalogGrid kind="products" />
   </section>;
 }

@@ -3,10 +3,10 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: {
-    default: "Crafttory — Thoughtfully made, joyfully given",
+    default: "Crafttory — Thoughtfully considered. Lovingly put together.",
     template: "%s | Crafttory",
   },
-  description: "Thoughtful gifts, beautifully gathered and wrapped with intention. Make someone feel remembered.",
+  description: "A premium gifting studio for thoughtful gifts, considered hampers and personal arrangements.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

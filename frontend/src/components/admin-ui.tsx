@@ -10,6 +10,7 @@ const TOKEN_KEY = "crafttory-admin-token";
 const links = [
   { href: "/admin", label: "Overview" },
   { href: "/admin/enquiries", label: "Enquiries" },
+  { href: "/admin/financials", label: "Financials & reports" },
   { href: "/admin/categories", label: "Categories" },
   { href: "/admin/products", label: "Products" },
   { href: "/admin/packages", label: "Gift packages" },

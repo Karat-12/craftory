@@ -7,7 +7,10 @@ import { AdminGuard, AdminLayout, getAdminToken, StatusTag } from "@/components/
 import { adminApi, ApiError } from "@/lib/api";
 import type { EnquiryListItem, EnquiryStatus } from "@/lib/contracts";
 
-const statuses: Array<EnquiryStatus | ""> = ["", "NEW", "CONTACTED", "CONFIRMED", "IN_PROGRESS", "COMPLETED", "CANCELLED"];
+const statuses: Array<EnquiryStatus | ""> = [
+  "", "NEW", "CONTACTED", "QUOTATION_PREPARED", "AWAITING_CUSTOMER_CONFIRMATION",
+  "CONFIRMED", "IN_PROGRESS", "COMPLETED", "CANCELLED",
+];
 
 function EnquiriesList() {
   const [items, setItems] = useState<EnquiryListItem[]>([]);

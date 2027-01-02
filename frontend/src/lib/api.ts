@@ -7,14 +7,22 @@ import type {
   CatalogueItem,
   Category,
   CategoryInput,
+  CatalogueImportSummary,
   EnquiryDetail,
   EnquiryListItem,
   EnquiryStatus,
   EnquirySubmission,
   ImageUploadResponse,
+  FinancialEntry,
+  FinancialEntryInput,
+  FinancialSummary,
+  FailedNotification,
   PackageInput,
   PageResponse,
   ProductInput,
+  QuoteDecisionInput,
+  QuoteInput,
+  QuoteRevision,
   PublicStoreSettings,
   StoreSettingsInput,
 } from "@/lib/contracts";
@@ -22,6 +30,13 @@ import type {
 const API_BASE =
   process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "") ??
   "http://localhost:8080/api/v1";
+
+export interface CatalogueQuery {
+  page?: number;
+  size?: number;
+  categoryId?: string;
+  featured?: boolean;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -73,15 +88,31 @@ export const catalogApi = {
     if (!Array.isArray(categories)) throw new ApiError("The category response was not valid.", 502);
     return categories;
   },
-  async products(): Promise<CatalogueItem[]> {
-    const page = await request<PageResponse<CatalogueItem>>("/products");
-    if (!Array.isArray(page.content)) throw new ApiError("The product response was not valid.", 502);
-    return page.content;
+  async products(query: CatalogueQuery = {}): Promise<PageResponse<CatalogueItem>> {
+    const params = new URLSearchParams({
+      page: String(query.page ?? 0),
+      size: String(query.size ?? 20),
+    });
+    if (query.categoryId) params.set("categoryId", query.categoryId);
+    const page = await request<PageResponse<CatalogueItem>>(`/products?${params}`);
+    if (!page || !Array.isArray(page.content) || typeof page.totalPages !== "number"
+      || typeof page.totalElements !== "number") {
+      throw new ApiError("The product response was not valid.", 502);
+    }
+    return page;
   },
-  async packages(): Promise<CatalogueItem[]> {
-    const page = await request<PageResponse<CatalogueItem>>("/packages");
-    if (!Array.isArray(page.content)) throw new ApiError("The package response was not valid.", 502);
-    return page.content;
+  async packages(query: CatalogueQuery = {}): Promise<PageResponse<CatalogueItem>> {
+    const params = new URLSearchParams({
+      page: String(query.page ?? 0),
+      size: String(query.size ?? 20),
+    });
+    if (query.featured !== undefined) params.set("featured", String(query.featured));
+    const page = await request<PageResponse<CatalogueItem>>(`/packages?${params}`);
+    if (!page || !Array.isArray(page.content) || typeof page.totalPages !== "number"
+      || typeof page.totalElements !== "number") {
+      throw new ApiError("The package response was not valid.", 502);
+    }
+    return page;
   },
   product(slug: string) {
     return request<CatalogueItem>(`/products/${encodeURIComponent(slug)}`);
@@ -92,12 +123,62 @@ export const catalogApi = {
 };
 
 export const enquiryApi = {
-  submit(payload: EnquirySubmission) {
+  submit(payload: EnquirySubmission, idempotencyKey?: string) {
     return request<{
       referenceCode: string;
       status: EnquiryStatus;
       message: string;
-    }>("/enquiries", { method: "POST", body: JSON.stringify(payload) });
+      items: Array<{ type: string; name: string; quantity: number }>;
+    }>("/enquiries", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
+    });
+  },
+};
+
+export const customerMediaApi = {
+  uploadPersonalizationImage(
+    file: File,
+    onProgress: (progress: number) => void,
+  ): Promise<ImageUploadResponse> {
+    return new Promise((resolve, reject) => {
+      const upload = new XMLHttpRequest();
+      upload.open("POST", `${API_BASE}/customer/personalization-images`);
+      upload.setRequestHeader("Accept", "application/json");
+      upload.timeout = 120_000;
+      upload.upload.addEventListener("progress", (event) => {
+        if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
+      });
+      upload.addEventListener("load", () => {
+        let body: (ImageUploadResponse & { message?: string; detail?: string }) | null = null;
+        try {
+          body = JSON.parse(upload.responseText) as ImageUploadResponse & { message?: string; detail?: string };
+        } catch {
+          body = null;
+        }
+        if (upload.status < 200 || upload.status >= 300) {
+          reject(new ApiError(body?.message ?? body?.detail
+            ?? "The photo couldn’t be uploaded. Please try again.", upload.status));
+          return;
+        }
+        if (!body || typeof body.secureUrl !== "string" || !body.secureUrl.startsWith("https://")) {
+          reject(new ApiError("The image service returned an invalid response.", 502));
+          return;
+        }
+        onProgress(100);
+        resolve(body);
+      });
+      upload.addEventListener("error", () => {
+        reject(new ApiError("We couldn’t reach the Crafttory service. Please try again.", 0));
+      });
+      upload.addEventListener("timeout", () => {
+        reject(new ApiError("The photo upload took too long. Please try again.", 0));
+      });
+      const form = new FormData();
+      form.append("file", file, file.name);
+      upload.send(form);
+    });
   },
 };
 
@@ -173,6 +254,70 @@ export const adminApi = {
     return request<EnquiryDetail>(`/admin/enquiries/${encodeURIComponent(id)}/notes`, {
       method: "PATCH",
       body: JSON.stringify({ notes }),
+    }, token);
+  },
+  importInitialCatalogue(token: string) {
+    return request<CatalogueImportSummary>("/admin/catalogue/import", {
+      method: "POST",
+    }, token);
+  },
+  quotations(token: string, id: string) {
+    return request<QuoteRevision[]>(
+      `/admin/enquiries/${encodeURIComponent(id)}/quotations`, {}, token,
+    );
+  },
+  createQuotation(token: string, id: string, input: QuoteInput) {
+    return request<QuoteRevision>(`/admin/enquiries/${encodeURIComponent(id)}/quotations`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }, token);
+  },
+  sendQuotation(token: string, id: string, quoteId: string) {
+    return request<QuoteRevision>(
+      `/admin/enquiries/${encodeURIComponent(id)}/quotations/${encodeURIComponent(quoteId)}/send`,
+      { method: "POST" },
+      token,
+    );
+  },
+  decideQuotation(token: string, id: string, quoteId: string, input: QuoteDecisionInput) {
+    return request<QuoteRevision>(
+      `/admin/enquiries/${encodeURIComponent(id)}/quotations/${encodeURIComponent(quoteId)}/decision`,
+      { method: "POST", body: JSON.stringify(input) },
+      token,
+    );
+  },
+  financialSummary(token: string, from?: string, to?: string) {
+    const params = new URLSearchParams();
+    if (from) params.set("from", from);
+    if (to) params.set("to", to);
+    return request<FinancialSummary>(`/admin/reports/financials${params.size ? `?${params}` : ""}`, {}, token);
+  },
+  dashboard(token: string) {
+    return request<FinancialSummary>("/admin/dashboard", {}, token);
+  },
+  financialEntries(token: string, id: string, from?: string, to?: string) {
+    const params = new URLSearchParams();
+    if (from) params.set("from", from);
+    if (to) params.set("to", to);
+    return request<FinancialEntry[]>(
+      `/admin/financials/enquiries/${encodeURIComponent(id)}${params.size ? `?${params}` : ""}`,
+      {},
+      token,
+    );
+  },
+  addFinancialEntry(token: string, id: string, input: FinancialEntryInput) {
+    return request<FinancialEntry>(
+      `/admin/financials/enquiries/${encodeURIComponent(id)}/entries`,
+      { method: "POST", body: JSON.stringify(input) },
+      token,
+    );
+  },
+  failedNotifications(token: string) {
+    return request<FailedNotification[]>("/admin/notifications/failed", {}, token);
+  },
+  retryNotification(token: string, id: string) {
+    return request<FailedNotification>(`/admin/notifications/${encodeURIComponent(id)}/retry`, {
+      method: "POST",
     }, token);
   },
   categories(token: string) {
