@@ -8,6 +8,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 import java.util.UUID;
+import tools.jackson.databind.JsonNode;
 
 public record ProductRequest(
         @NotNull UUID categoryId,
@@ -15,9 +16,18 @@ public record ProductRequest(
         @NotBlank @Size(max = 220) String slug,
         @Size(max = 500) String shortDescription,
         @Size(max = 10000) String description,
-        @NotBlank @Pattern(regexp = "(?i)FIXED|QUOTE_ONLY") String pricingMode,
+        @Pattern(regexp = "(?i)FIXED|QUOTE_ONLY") String pricingMode,
         @Digits(integer = 10, fraction = 2) @DecimalMin("0.00") BigDecimal price,
         @Size(max = 2048) String imageUrl,
         @Size(max = 500) String imageAlt,
         boolean available,
-        boolean active) {}
+        boolean active,
+        @Size(max = 100) String sku,
+        @Pattern(regexp = "(?i)READY_STOCK|MADE_TO_ORDER|SUPPLIER_BASED") String fulfilmentType,
+        @jakarta.validation.constraints.PositiveOrZero Integer stockQuantity,
+        @jakarta.validation.constraints.PositiveOrZero Integer leadTimeDays,
+        boolean featured,
+        JsonNode variants,
+        JsonNode personalizationFields,
+        @Size(max = 255) String imagePublicId,
+        JsonNode imageMetadata) {}

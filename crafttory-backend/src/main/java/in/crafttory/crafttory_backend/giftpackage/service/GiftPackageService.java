@@ -41,9 +41,22 @@ public class GiftPackageService {
     }
 
     @Transactional(readOnly = true)
-    public PageResponse<PackageView> list(int page, int size) {
-        Page<GiftPackageEntity> result = packages.findPublic(PageRequest.of(page, size));
-        return new PageResponse<>(result.getContent().stream().map(p -> view(p, List.of())).toList(),
+    public PageResponse<PackageView> list(int page, int size, boolean featuredOnly) {
+        Page<GiftPackageEntity> result = packages.findPublic(featuredOnly, PageRequest.of(page, size));
+        List<UUID> packageIds = result.getContent().stream().map(GiftPackageEntity::getId).toList();
+        List<PackageItemEntity> componentRows = packageIds.isEmpty() ? List.of()
+                : packageItems.findByPackageIdInAndActiveTrueOrderByPackageIdAscDisplayOrderAscIdAsc(packageIds);
+        List<UUID> productIds = componentRows.stream().filter(c -> "PRODUCT".equals(c.getComponentType()))
+                .map(PackageItemEntity::getProductId).distinct().sorted().toList();
+        Map<UUID, ProductEntity> productsById = productIds.isEmpty() ? Map.of()
+                : products.findAllById(productIds).stream()
+                        .collect(Collectors.toMap(ProductEntity::getId, Function.identity()));
+        Map<UUID, List<PackageItemEntity>> componentsByPackage = componentRows.stream()
+                .collect(Collectors.groupingBy(PackageItemEntity::getPackageId));
+        return new PageResponse<>(result.getContent().stream().map(p -> view(p,
+                        componentsByPackage.getOrDefault(p.getId(), List.of()).stream()
+                                .map(c -> componentView(c, productsById)).toList()))
+                        .toList(),
                 result.getNumber(), result.getSize(), result.getTotalElements(), result.getTotalPages());
     }
 
@@ -58,13 +71,14 @@ public class GiftPackageService {
         List<UUID> productIds = components.stream().filter(c -> "PRODUCT".equals(c.getComponentType()))
                 .map(PackageItemEntity::getProductId).distinct().sorted(Comparator.naturalOrder()).toList();
         Map<UUID, ProductEntity> byId = lockAndLoadProducts(productIds);
-        List<UUID> categoryIds = java.util.stream.Stream.concat(
-                packages.findById(packageId).stream().map(GiftPackageEntity::getCategoryId),
-                byId.values().stream().map(ProductEntity::getCategoryId)).distinct().sorted().toList();
-        if (categories.lockForShareOrdered(categoryIds).size() != categoryIds.size()) throw unavailable();
+        List<UUID> categoryIds = byId.values().stream().map(ProductEntity::getCategoryId)
+                .filter(java.util.Objects::nonNull).distinct().sorted().toList();
+        if (!categoryIds.isEmpty()
+                && categories.lockForShareOrdered(categoryIds).size() != categoryIds.size()) throw unavailable();
         Map<UUID, CategoryEntity> categoryById = categories.findAllById(categoryIds).stream()
                 .collect(Collectors.toMap(CategoryEntity::getId, Function.identity()));
-        if (categoryIds.stream().anyMatch(id -> !categoryById.get(id).isActive())) throw unavailable();
+        if (categoryIds.stream().anyMatch(id -> categoryById.get(id) == null
+                || !categoryById.get(id).isActive())) throw unavailable();
         if (components.stream().anyMatch(c -> "PRODUCT".equals(c.getComponentType())
                 && !eligible(byId.get(c.getProductId())))) throw unavailable();
         GiftPackageEntity giftPackage = packages.findPublicBySlug(slug).orElseThrow(this::unavailable);
@@ -78,7 +92,12 @@ public class GiftPackageService {
     }
 
     private boolean eligible(ProductEntity product) {
-        return product != null && product.isActive() && product.isAvailable();
+        return product != null && product.isActive() && product.isAvailable()
+                && (product.getVariants() == null || !product.getVariants().isArray()
+                        || product.getVariants().isEmpty())
+                && product.getFulfilmentType() != null
+                && (!"READY_STOCK".equals(product.getFulfilmentType())
+                        || product.getStockQuantity() != null && product.getStockQuantity() > 0);
     }
 
     private PackageView.ComponentView componentView(PackageItemEntity component, Map<UUID, ProductEntity> byId) {
@@ -87,14 +106,14 @@ public class GiftPackageService {
         return new PackageView.ComponentView(component.getComponentType(), component.getProductId(),
                 product == null ? component.getCustomName() : product.getName(),
                 component.getDescription(), component.getQuantity(), component.getCustomizationDetails(),
-                component.getDisplayOrder());
+                component.getDisplayOrder(), component.isOptional());
     }
 
     private PackageView view(GiftPackageEntity p, List<PackageView.ComponentView> components) {
-        return new PackageView(p.getId(), p.getCategoryId(), p.getName(), p.getSlug(),
-                p.getShortDescription(), p.getDescription(), p.getPricingMode(), p.getPrice(),
-                p.getCurrencyCode(), p.getImageUrl(), p.getImageAlt(), p.isAvailable(),
-                p.isFeatured(), components);
+        return new PackageView(p.getId(), p.getName(), p.getSlug(),
+                p.getShortDescription(), p.getDescription(), p.getImageUrl(), p.getImageAlt(),
+                p.isAvailable() && !components.isEmpty(),
+                p.isFeatured(), components, p.getTier(), p.getFeaturedImageUrl());
     }
 
     private ApiException unavailable() {

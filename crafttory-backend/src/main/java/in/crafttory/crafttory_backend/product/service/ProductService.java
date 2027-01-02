@@ -19,9 +19,9 @@ public class ProductService {
     public ProductService(ProductRepository products) { this.products = products; }
 
     @Transactional(readOnly = true)
-    public PageResponse<ProductView> list(UUID categoryId, int page, int size) {
-        Page<ProductEntity> result = products.findPublic(categoryId, PageRequest.of(page, size,
-                Sort.by(Sort.Direction.ASC, "name").and(Sort.by("id"))));
+    public PageResponse<ProductView> list(UUID categoryId, int page, int size, String sort) {
+        Page<ProductEntity> result = products.findPublic(categoryId,
+                PageRequest.of(page, size, requestedSort(sort)));
         return new PageResponse<>(result.map(this::view).getContent(), result.getNumber(), result.getSize(),
                 result.getTotalElements(), result.getTotalPages());
     }
@@ -35,7 +35,14 @@ public class ProductService {
 
     private ProductView view(ProductEntity p) {
         return new ProductView(p.getId(), p.getCategoryId(), p.getName(), p.getSlug(),
-                p.getShortDescription(), p.getDescription(), p.getPricingMode(), p.getPrice(),
-                p.getCurrencyCode(), p.getImageUrl(), p.getImageAlt(), p.isAvailable());
+                p.getShortDescription(), p.getDescription(), p.getImageUrl(), p.getImageAlt(),
+                p.isAvailable(), p.getFulfilmentType(), p.getStockQuantity(), p.getLeadTimeDays(),
+                p.isFeatured(), p.getVariants(), p.getPersonalizationOptions());
+    }
+
+    private Sort requestedSort(String value) {
+        if (value == null || value.isBlank() || "name".equalsIgnoreCase(value))
+            return Sort.by(Sort.Order.asc("name"), Sort.Order.asc("id"));
+        throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SORT", "Sort must be name");
     }
 }

@@ -4,9 +4,12 @@ import in.crafttory.crafttory_backend.category.dto.AdminCategoryView;
 import in.crafttory.crafttory_backend.category.dto.CategoryRequest;
 import in.crafttory.crafttory_backend.category.entity.CategoryEntity;
 import in.crafttory.crafttory_backend.category.repository.CategoryRepository;
+import in.crafttory.crafttory_backend.giftpackage.repository.GiftPackageRepository;
 import in.crafttory.crafttory_backend.common.exception.ApiException;
 import in.crafttory.crafttory_backend.common.util.CatalogueRules;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -15,19 +18,24 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AdminCategoryService {
     private final CategoryRepository categories;
+    private final GiftPackageRepository packages;
 
-    public AdminCategoryService(CategoryRepository categories) {
+    public AdminCategoryService(CategoryRepository categories, GiftPackageRepository packages) {
         this.categories = categories;
+        this.packages = packages;
     }
 
     @Transactional(readOnly = true)
     public List<AdminCategoryView> list() {
-        return categories.findAllByOrderByDisplayOrderAscNameAsc().stream().map(this::view).toList();
+        Set<UUID> tierCategoryIds = new HashSet<>(packages.findLegacyTierCategoryIds());
+        return categories.findAllByOrderByDisplayOrderAscNameAsc().stream()
+                .map(category -> view(category, tierCategoryIds)).toList();
     }
 
     @Transactional(readOnly = true)
     public AdminCategoryView get(UUID id) {
-        return categories.findById(id).map(this::view).orElseThrow(this::notFound);
+        Set<UUID> tierCategoryIds = new HashSet<>(packages.findLegacyTierCategoryIds());
+        return categories.findById(id).map(category -> view(category, tierCategoryIds)).orElseThrow(this::notFound);
     }
 
     @Transactional
@@ -36,7 +44,7 @@ public class AdminCategoryService {
         ensureSlugAvailable(slug, null);
         CategoryEntity category = new CategoryEntity(UUID.randomUUID(), clean(request.name()), slug,
                 cleanNullable(request.description()), request.active(), request.displayOrder());
-        return view(categories.save(category));
+        return view(category, Set.of());
     }
 
     @Transactional
@@ -47,7 +55,7 @@ public class AdminCategoryService {
         ensureSlugAvailable(slug, id);
         category.update(clean(request.name()), slug, cleanNullable(request.description()),
                 request.active(), request.displayOrder());
-        return view(category);
+        return view(category, new HashSet<>(packages.findLegacyTierCategoryIds()));
     }
 
     private void ensureSlugAvailable(String slug, UUID currentId) {
@@ -57,9 +65,10 @@ public class AdminCategoryService {
                 "A category with this slug already exists");
     }
 
-    private AdminCategoryView view(CategoryEntity category) {
+    private AdminCategoryView view(CategoryEntity category, Set<UUID> tierCategoryIds) {
         return new AdminCategoryView(category.getId(), category.getName(), category.getSlug(),
-                category.getDescription(), category.isActive(), category.getDisplayOrder());
+                category.getDescription(), category.isActive(), category.getDisplayOrder(),
+                !tierCategoryIds.contains(category.getId()));
     }
 
     private ApiException notFound() {

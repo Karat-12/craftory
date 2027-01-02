@@ -70,6 +70,22 @@ class CloudinaryImageUploadServiceTests {
     }
 
     @Test
+    void customerPersonalizationUploadsUseTheirOwnCloudinaryFolder() throws Exception {
+        byte[] content = {(byte) 0xff, (byte) 0xd8, (byte) 0xff};
+        MultipartFile file = new MockMultipartFile("file", "customer-image.jpg", "image/jpeg", content);
+        when(uploader.upload(any(byte[].class), anyMap())).thenReturn(Map.of(
+                "secure_url", "https://res.cloudinary.com/test/image/upload/example.jpg",
+                "public_id", "crafttory/personalizations/generated",
+                "format", "jpg"));
+
+        assertThat(service.upload(file, ImageResource.PERSONALIZATION).secureUrl())
+                .isEqualTo("https://res.cloudinary.com/test/image/upload/example.jpg");
+        ArgumentCaptor<Map> options = ArgumentCaptor.forClass(Map.class);
+        verify(uploader).upload(eq(content), options.capture());
+        assertThat(options.getValue()).containsEntry("folder", "crafttory/personalizations");
+    }
+
+    @Test
     void acceptsPngAndWebpSignaturesRegardlessOfUntrustedClientMimeType() throws Exception {
         MultipartFile png = new MockMultipartFile("file", "misnamed.bin", "application/octet-stream",
                 new byte[] {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10});

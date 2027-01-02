@@ -1,6 +1,7 @@
 package in.crafttory.crafttory_backend.order;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
 import in.crafttory.crafttory_backend.common.exception.ApiException;
@@ -23,6 +24,18 @@ class EnquiryValidationTests {
                 mock(EnquiryItemComponentRepository.class), mock(GiftPackageRepository.class),
                 mock(PackageItemRepository.class), mock(ProductRepository.class),
                 mock(CategoryRepository.class), mock(EntityManager.class));
+    }
+
+    @Test
+    void customerEmailIsRequiredByTheRequestValidationContract() {
+        EnquiryRequest request = new EnquiryRequest(new EnquiryRequest.Customer("Customer", "9999999999", null),
+                null, null, new EnquiryRequest.Delivery(null, true, null), null, null,
+                List.of(new EnquiryRequest.Item("CUSTOM", null, null, "Custom request", null, 1, null)));
+        var violations = jakarta.validation.Validation.buildDefaultValidatorFactory()
+                .getValidator().validate(request);
+        assertThat(violations).anySatisfy(violation ->
+                org.assertj.core.api.Assertions.assertThat(violation.getPropertyPath().toString())
+                        .isEqualTo("customer.email"));
     }
 
     @Test

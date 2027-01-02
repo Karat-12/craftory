@@ -12,6 +12,7 @@ import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 public record EnquiryRequest(
@@ -24,7 +25,7 @@ public record EnquiryRequest(
         @NotEmpty @Size(max = 50) List<@NotNull @Valid Item> items) {
     public record Customer(@NotBlank @Size(max = 200) String name,
             @NotBlank @Size(max = 40) String phone,
-            @Email @Size(max = 320) String email) {}
+            @NotBlank @Email @Size(max = 320) String email) {}
     public record Recipient(@Size(max = 200) String name, @Size(max = 40) String phone) {}
     public record Delivery(LocalDate requestedDate, boolean addressProvidedLater,
             @Valid Address address) {}
@@ -35,6 +36,12 @@ public record EnquiryRequest(
             @NotBlank String currencyCode) {}
     public record Item(@NotBlank String type, UUID productId, UUID packageId,
             @Size(max = 200) String name, @Size(max = 10000) String description,
-            @NotNull @Positive Integer quantity, @Size(max = 10000) String customizationDetails) {}
+            @NotNull @Positive Integer quantity, @Size(max = 10000) String customizationDetails,
+            @Size(max = 100) String variantId, Map<@Size(max = 100) String, @Size(max = 2000) String> personalization) {
+        public Item(String type, UUID productId, UUID packageId, String name, String description,
+                Integer quantity, String customizationDetails) {
+            this(type, productId, packageId, name, description, quantity, customizationDetails, null, null);
+        }
+    }
 
 }

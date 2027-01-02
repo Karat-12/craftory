@@ -24,6 +24,7 @@ public interface ProductRepository extends JpaRepository<ProductEntity, UUID> {
     Page<ProductEntity> findAllByOrderByNameAscIdAsc(Pageable pageable);
     boolean existsBySlugIgnoreCase(String slug);
     boolean existsBySlugIgnoreCaseAndIdNot(String slug, UUID id);
+    Optional<ProductEntity> findBySlugIgnoreCase(String slug);
 
     @Query(value = "select id from public.products where id in (:ids) order by id for share",
             nativeQuery = true)

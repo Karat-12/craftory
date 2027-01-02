@@ -19,10 +19,11 @@ public class GiftPackageController {
 
     @GetMapping
     public PageResponse<PackageView> list(@RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size) {
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(defaultValue = "false") boolean featured) {
         if (page < 0 || size < 1 || size > 100)
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_PAGINATION", "Page must be non-negative and size between 1 and 100");
-        return service.list(page, size);
+        return service.list(page, size, featured);
     }
 
     @GetMapping("/{slug}")

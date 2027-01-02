@@ -1,6 +1,6 @@
 # Crafttory — Database Design
 
-This design records the confirmed business decisions and the approved initial physical schema. V1 contains the catalogue, enquiry and immutable snapshot tables. The additive V2 migration adds store settings. Neither migration may be applied to the real `crafttory_db` without explicit approval.
+This design records the confirmed business decisions and physical schema. V1-V3 were previously applied; V4 adds catalogue configuration, quotation, notification and financial workflows. Applied migrations are immutable; future changes must use new forward-only migrations.
 
 ## 1. Conventions
 
@@ -8,7 +8,7 @@ This design records the confirmed business decisions and the approved initial ph
 - Use `TIMESTAMPTZ` for timestamps, stored and returned consistently in UTC.
 - Store every monetary value as `NUMERIC(12,2)`, never floating point.
 - Currency is INR, represented by the ISO code `INR`. The UI may display `₹`.
-- Products and gift packages support fixed-price and quote-only pricing. Store pricing modes as `VARCHAR` with a `CHECK`; fixed pricing requires a non-negative amount, while quote-only pricing requires a null amount.
+- Legacy database price columns remain for compatibility, but public APIs and storefronts do not expose catalogue prices or calculated selling totals. Quoted amounts are managed separately.
 - Store workflow statuses as `VARCHAR` with database `CHECK` constraints.
 - Enquiries are requests, not paid or automatically confirmed orders. An estimated amount is not a final confirmed order amount.
 - Catalogue records referenced by packages or enquiries should be deactivated rather than physically deleted.
@@ -50,7 +50,7 @@ The public API returns only the allowlisted identity/contact fields. Admin opera
 - `display_order`
 - `created_at`, `updated_at`
 
-Categories are required for every product and gift package.
+Categories group products. Package tiers are separate metadata; existing package rows and legacy category references are preserved.
 
 ### `products`
 
@@ -61,19 +61,21 @@ Categories are required for every product and gift package.
 - `price` `NUMERIC(12,2)`: non-negative and required for `FIXED`; null for `QUOTE_ONLY`
 - `currency_code`: `INR`
 - `image_url`, `image_alt`
+- V4: nullable `sku`, `fulfilment_type`, `stock_quantity`, `lead_time_days`; `featured`; JSONB `variants`, `personalization_options` and `image_metadata`; nullable Cloudinary `image_public_id`
 - `available`, `active`
 - `created_at`, `updated_at`
 
 ### `gift_packages`
 
 - `id` UUID primary key
-- `category_id` required foreign key to `categories`
+- `category_id` nullable legacy reference to `categories`; new packages use `package_tier`
 - `name`, `slug` (unique), `short_description`, `description`
 - `pricing_mode` `VARCHAR`: `FIXED` or `QUOTE_ONLY`
 - `price` `NUMERIC(12,2)`: non-negative and required for `FIXED`; null for `QUOTE_ONLY`
 - `currency_code`: `INR`
 - `image_url`, `image_alt`
 - `available`, `active`, `featured`
+- V4: nullable `package_tier` (`BASIC`, `CURATED`, `PREMIUM`), image metadata and featured image URL
 - `created_at`, `updated_at`
 
 ### `package_items`
@@ -184,22 +186,36 @@ Constraints: `PRODUCT` snapshots require `product_id`; `CUSTOM` snapshots forbid
 
 ## 5. Pricing and workflow rules
 
-- Catalogue fixed prices and quote-only state are controlled by admins and served by the backend.
+- Legacy catalogue price fields remain Admin-managed for compatibility but are not served in public catalogue or order responses.
 - The client submits item references, quantities and customization, never authoritative prices.
-- At enquiry creation, resolve currently active catalogue items on the server and store immutable item name, description and price snapshots. A custom item can be priced only by an explicit server-side rule; otherwise retain null price snapshots.
-- All price resolution, multiplication and totals are server-controlled; client-supplied prices and totals are ignored/rejected. Calculate a line total only when the unit price is available. The database requires the line total to be null with a null unit price, and otherwise equal unit price multiplied by quantity. `known_subtotal` may represent the sum of calculable lines and must always be labelled as an estimate. `estimated_total` is available only if every line is calculable; otherwise it is null and `pricing_requires_quote` is true. Any complete total is still an estimate, never a final confirmed order amount.
+- At enquiry creation, resolve currently eligible catalogue items on the server and store immutable item name, description, quantity, variant and personalization snapshots. Do not copy stale catalogue rates into a new quotation-based request.
+- New public order requests do not calculate or return selling prices or totals. Client-supplied prices and totals are rejected or ignored; quotation and actual financial amounts are separate Admin-only records.
 - When a package is selected, copy every package component into `enquiry_item_components` in the same transaction as the enquiry and item snapshots. Snapshot the component name, description, per-package quantity, product provenance where applicable, and relevant customization. Render historical enquiry details from these snapshots, never by re-reading current package contents.
 - Use one shared package-content locking protocol for both package edits and enquiry snapshot creation. Under PostgreSQL `READ COMMITTED`, an enquiry transaction locks all selected package rows with `FOR SHARE`, in ascending UUID order, before reading their active `package_items`; it then locks those child rows `FOR SHARE` in ascending UUID order and locks all referenced product rows (including directly selected products) `FOR SHARE` in ascending UUID order before resolving names, descriptions, prices and availability. Keep all locks until the enquiry and component snapshots commit. Admin package-content edits must first lock the parent package row `FOR UPDATE`, then its package-item rows, before adding, editing or deactivating contents. Product edits that can affect resolved item details, prices or availability must lock the product row `FOR UPDATE`. These locks conflict, so a snapshot sees the complete package composition and product data from one stable point rather than a mixture during concurrent edits. All paths must use the same parent-package → package-item → product lock order; sort multiple IDs consistently to reduce deadlocks. Recheck availability after acquiring locks. Do not release locks between reading contents and writing snapshots.
-- A package is eligible for a new enquiry only when the package itself is active and available and every active product component references a product that is active and available. Active custom components do not have a product availability check. Deactivated package-item rows are omitted from future package contents. An inactive/unavailable product component makes the whole package unavailable for new enquiries; do not silently omit or substitute it.
-- The package category and every product-component category must also be active. Public package listing/detail and enquiry submission use the same rule; deactivating a category makes its products unavailable and makes any package containing one of those products unavailable for new enquiries.
+- A package is eligible for a new enquiry only when the package itself is active and available, has at least one active component, and every active product component references a product that is active and available. Active custom components do not have a product availability check. Deactivated package-item rows are omitted from future package contents. An inactive/unavailable product component makes the whole package unavailable for new enquiries; do not silently omit or substitute it.
+- Public package browsing may show an active package marked unavailable so customers can see that the offering is being configured; its add-to-enquiry action remains disabled until it has active contents and passes the eligibility checks.
+- Every product-component category must be active. Package tiers are not product categories; legacy package category references remain intact but are not required for new package records.
 - All amounts are INR. A snapshot or estimate is informational and does not confirm acceptance, final pricing, or payment.
 - New enquiries start at `NEW`. Status changes follow the admin workflow; submitting an enquiry must not mark it `CONFIRMED`.
 - Internal admin notes are not customer-facing.
 
 ## 6. Migration status
 
-The business-level decisions and physical recommendations in this design are finalized: required categories, structured delivery fields, `NUMERIC(12,2)` monetary values, `VARCHAR` statuses guarded by `CHECK` constraints, and estimate-labelled partial subtotals. V1 implements the eight approved core tables; V2 additively creates `store_settings`. Both remain subject to explicit approval before application to the real database. Development catalogue samples live separately in `db/dev-seed.sql` and are opt-in only; they are not production catalogue data.
+The business-level decisions and physical schema are finalized. V1-V3 remain unchanged. V4 was applied after validating the existing Flyway history and confirming Hibernate schema validation against PostgreSQL. The V3-seeded three gift packages remain separate, active and unavailable until an Admin configures contents. Development catalogue samples remain opt-in and are not production catalogue data.
 
 ## 7. Reference-code generation
 
 Generate reference codes on the server from a dedicated PostgreSQL sequence, for example `CT-` followed by a zero-padded sequence value (`CT-0000012345`). PostgreSQL `nextval` allocates distinct values atomically across concurrent requests and application instances. Sequence gaps are expected after rollbacks and must not be reused. Persist the code in `enquiries.reference_code` with a `UNIQUE` constraint as a final integrity guard. Do not derive the reference from customer data, timestamps alone, or a count of existing rows; do not use the reference as an authentication secret. The UUID remains the internal entity identifier.
+
+## 8. Applied V4 business-workflow schema
+
+- The 10 product categories and exact 83 approved products were imported transactionally and idempotently. Products have no invented price, stock, fulfilment, image or specifications and begin unavailable.
+- `gift_packages.package_tier` decouples package tiers from product categories without deleting existing categories or changing package references.
+- Product variants and personalization definitions use JSONB; immutable enquiry-item variant and personalization snapshots are also JSONB.
+- `enquiries` adds request idempotency, accepted quotation amount and customer-facing quotation notes. Its status check includes `QUOTATION_PREPARED` and `AWAITING_CUSTOMER_CONFIRMATION`.
+- `order_outbox` stores consolidated business notifications and explicitly requested quotation emails, stable idempotency keys, provider IDs and bounded retry state.
+- `quote_revisions` preserves each INR quotation revision, decision, channel, reason and Admin attribution. Quotations are not revenue.
+- `financial_entries` stores actual collections and categorized expenses (`PRODUCT`, `WRAPPING`, `DELIVERY`, `ADDITIONAL`, `OTHER`), correction references, recorded date, reason and Admin attribution. Profit/loss uses actual ledger entries only.
+- `enquiry_request_limits` stores hashed public rate-limit keys and rolling-window counters.
+
+Use PostgreSQL `NUMERIC(12,2)` and Java `BigDecimal` for financial values. Preserve historical catalogue and order data; use restrictive deletion for references that must survive.

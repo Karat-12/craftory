@@ -7,6 +7,9 @@ import jakarta.persistence.Table;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+import tools.jackson.databind.JsonNode;
 
 @Entity
 @Table(name = "products")
@@ -31,6 +34,26 @@ public class ProductEntity {
     private String imageUrl;
     @Column(name = "image_alt")
     private String imageAlt;
+    private String sku;
+    @Column(name = "fulfilment_type")
+    private String fulfilmentType;
+    @Column(name = "stock_quantity")
+    private Integer stockQuantity;
+    @Column(name = "lead_time_days")
+    private Integer leadTimeDays;
+    @Column(nullable = false)
+    private boolean featured;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(columnDefinition = "jsonb", nullable = false)
+    private JsonNode variants;
+    @Column(name = "personalization_options", columnDefinition = "jsonb", nullable = false)
+    @JdbcTypeCode(SqlTypes.JSON)
+    private JsonNode personalizationOptions;
+    @Column(name = "image_public_id")
+    private String imagePublicId;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "image_metadata", columnDefinition = "jsonb", nullable = false)
+    private JsonNode imageMetadata;
     @Column(nullable = false)
     private boolean available;
     @Column(nullable = false)
@@ -81,4 +104,27 @@ public class ProductEntity {
     public String getImageAlt() { return imageAlt; }
     public boolean isAvailable() { return available; }
     public boolean isActive() { return active; }
+    public String getSku() { return sku; }
+    public String getFulfilmentType() { return fulfilmentType; }
+    public Integer getStockQuantity() { return stockQuantity; }
+    public Integer getLeadTimeDays() { return leadTimeDays; }
+    public boolean isFeatured() { return featured; }
+    public JsonNode getVariants() { return variants; }
+    public JsonNode getPersonalizationOptions() { return personalizationOptions; }
+    public String getImagePublicId() { return imagePublicId; }
+    public JsonNode getImageMetadata() { return imageMetadata; }
+
+    public void updateQuotationMetadata(String sku, String fulfilmentType, Integer stockQuantity,
+            Integer leadTimeDays, boolean featured, JsonNode variants, JsonNode personalizationOptions,
+            String imagePublicId, JsonNode imageMetadata) {
+        this.sku = sku;
+        this.fulfilmentType = fulfilmentType;
+        this.stockQuantity = stockQuantity;
+        this.leadTimeDays = leadTimeDays;
+        this.featured = featured;
+        this.variants = variants;
+        this.personalizationOptions = personalizationOptions;
+        this.imagePublicId = imagePublicId;
+        this.imageMetadata = imageMetadata;
+    }
 }

@@ -20,11 +20,12 @@ public class ProductController {
 
     @GetMapping
     public PageResponse<ProductView> list(@RequestParam(required = false) UUID categoryId,
-            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
+            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size,
+            @RequestParam(defaultValue = "name") String sort) {
         if (page < 0 || size < 1 || size > 100)
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_PAGINATION",
                     "Page must be non-negative and size between 1 and 100");
-        return service.list(categoryId, page, size);
+        return service.list(categoryId, page, size, sort);
     }
 
     @GetMapping("/{slug}")

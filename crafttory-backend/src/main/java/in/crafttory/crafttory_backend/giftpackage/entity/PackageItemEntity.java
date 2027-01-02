@@ -29,6 +29,8 @@ public class PackageItemEntity {
     private int displayOrder;
     @Column(nullable = false)
     private boolean active;
+    @Column(nullable = false)
+    private boolean optional;
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
     @Column(name = "updated_at", nullable = false)
@@ -67,4 +69,6 @@ public class PackageItemEntity {
     public int getQuantity() { return quantity; }
     public int getDisplayOrder() { return displayOrder; }
     public boolean isActive() { return active; }
+    public boolean isOptional() { return optional; }
+    public void setOptional(boolean optional) { this.optional = optional; }
 }

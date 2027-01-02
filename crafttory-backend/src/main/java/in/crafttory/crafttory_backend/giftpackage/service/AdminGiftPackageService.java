@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.math.BigDecimal;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.data.domain.Page;
@@ -73,31 +74,38 @@ public class AdminGiftPackageService {
                 .filter(item -> "PRODUCT".equals(item.getComponentType()))
                 .map(PackageItemEntity::getProductId).distinct().toList());
         Map<UUID, CategoryEntity> categoriesById =
-                loadCategories(List.of(giftPackage.getCategoryId()), productsById.values());
+                loadCategories(giftPackage.getCategoryId() == null ? List.of()
+                        : List.of(giftPackage.getCategoryId()), productsById.values());
         return view(giftPackage, componentRows, productsById, categoriesById);
     }
 
     @Transactional
     public AdminPackageView create(PackageRequest request) {
-        CategoryEntity category = categories.findById(request.categoryId()).orElseThrow(this::categoryNotFound);
+        CategoryEntity category = findOptionalCategory(request.categoryId());
         String slug = CatalogueRules.normalizeSlug(request.slug(), 220);
         ensureSlugAvailable(slug, null);
         List<ResolvedComponent> resolved = resolveComponents(request.components());
+        ensureAvailablePackageHasComponents(request.available(), resolved);
+        Pricing pricing = pricing(request, null);
+        String tier = resolveTier(request.tier(), category, null);
         List<ProductEntity> componentProducts = lockAndLoadProducts(resolved);
-        lockAndLoadCategories(category.getId(), componentProducts);
+        lockAndLoadCategories(category == null ? null : category.getId(), componentProducts);
 
-        GiftPackageEntity giftPackage = new GiftPackageEntity(UUID.randomUUID(), category.getId(),
+        GiftPackageEntity giftPackage = new GiftPackageEntity(UUID.randomUUID(),
+                category == null ? null : category.getId(),
                 clean(request.name()), slug, cleanNullable(request.shortDescription()),
                 cleanNullable(request.description()),
-                CatalogueRules.validatePricing(request.pricingMode(), request.price()), request.price(),
+                pricing.mode(), pricing.price(),
                 CatalogueRules.validateImageUrl(request.imageUrl()), cleanNullable(request.imageAlt()),
                 request.available(), request.active(), request.featured());
+        giftPackage.updatePackageMetadata(tier, cleanNullable(request.imagePublicId()),
+                request.imageMetadata(), CatalogueRules.validateImageUrl(request.featuredImageUrl()));
         packages.saveAndFlush(giftPackage);
         List<PackageItemEntity> savedComponents = persistComponents(giftPackage.getId(), resolved);
         Map<UUID, ProductEntity> byId = componentProducts.stream()
                 .collect(Collectors.toMap(ProductEntity::getId, Function.identity()));
         Map<UUID, CategoryEntity> categoryMap = categories.findAllById(
-                collectCategoryIds(List.of(category.getId()), componentProducts)).stream()
+                collectCategoryIds(category == null ? List.of() : List.of(category.getId()), componentProducts)).stream()
                 .collect(Collectors.toMap(CategoryEntity::getId, Function.identity()));
         return view(giftPackage, savedComponents, byId, categoryMap);
     }
@@ -107,25 +115,31 @@ public class AdminGiftPackageService {
         if (packages.lockForUpdate(id).isEmpty()) throw notFound();
         packageItems.lockByPackageForUpdateOrdered(id);
         GiftPackageEntity giftPackage = packages.findById(id).orElseThrow(this::notFound);
-        CategoryEntity category = categories.findById(request.categoryId()).orElseThrow(this::categoryNotFound);
+        CategoryEntity category = findOptionalCategory(request.categoryId());
+        UUID retainedCategoryId = category == null ? giftPackage.getCategoryId() : category.getId();
         String slug = CatalogueRules.normalizeSlug(request.slug(), 220);
         ensureSlugAvailable(slug, id);
         List<ResolvedComponent> resolved = resolveComponents(request.components());
+        ensureAvailablePackageHasComponents(request.available(), resolved);
+        Pricing pricing = pricing(request, giftPackage);
+        String tier = resolveTier(request.tier(), category, giftPackage.getTier());
         List<ProductEntity> componentProducts = lockAndLoadProducts(resolved);
-        lockAndLoadCategories(category.getId(), componentProducts);
+        lockAndLoadCategories(retainedCategoryId, componentProducts);
 
-        giftPackage.update(category.getId(), clean(request.name()), slug,
+        giftPackage.update(retainedCategoryId, clean(request.name()), slug,
                 cleanNullable(request.shortDescription()), cleanNullable(request.description()),
-                CatalogueRules.validatePricing(request.pricingMode(), request.price()), request.price(),
+                pricing.mode(), pricing.price(),
                 CatalogueRules.validateImageUrl(request.imageUrl()), cleanNullable(request.imageAlt()),
                 request.available(), request.active(), request.featured());
+        giftPackage.updatePackageMetadata(tier, cleanNullable(request.imagePublicId()),
+                request.imageMetadata(), CatalogueRules.validateImageUrl(request.featuredImageUrl()));
         packageItems.findByPackageIdAndActiveTrueOrderByDisplayOrderAscIdAsc(id)
                 .forEach(PackageItemEntity::deactivate);
         List<PackageItemEntity> savedComponents = persistComponents(id, resolved);
         Map<UUID, ProductEntity> byId = componentProducts.stream()
                 .collect(Collectors.toMap(ProductEntity::getId, Function.identity()));
         Map<UUID, CategoryEntity> categoryMap = categories.findAllById(
-                collectCategoryIds(List.of(category.getId()), componentProducts)).stream()
+                collectCategoryIds(retainedCategoryId == null ? List.of() : List.of(retainedCategoryId), componentProducts)).stream()
                 .collect(Collectors.toMap(CategoryEntity::getId, Function.identity()));
         return view(giftPackage, savedComponents, byId, categoryMap);
     }
@@ -140,18 +154,54 @@ public class AdminGiftPackageService {
                     throw CatalogueRules.invalid("Product components require a productId and no custom name");
                 resolved.add(new ResolvedComponent(type, component.productId(), null,
                         cleanNullable(component.description()), cleanNullable(component.customizationDetails()),
-                        component.quantity(), component.displayOrder()));
+                        component.quantity(), component.displayOrder(), component.optional()));
             } else if ("CUSTOM".equals(type)) {
                 if (component.productId() != null || name == null)
                     throw CatalogueRules.invalid("Custom components require a name and no productId");
                 resolved.add(new ResolvedComponent(type, null, name,
                         cleanNullable(component.description()), cleanNullable(component.customizationDetails()),
-                        component.quantity(), component.displayOrder()));
+                        component.quantity(), component.displayOrder(), component.optional()));
             } else {
                 throw CatalogueRules.invalid("Package component type must be PRODUCT or CUSTOM");
             }
         }
         return resolved;
+    }
+
+    private void ensureAvailablePackageHasComponents(boolean available, List<ResolvedComponent> components) {
+        if (available && components.isEmpty())
+            throw CatalogueRules.invalid("Add package contents before marking the package available");
+    }
+
+    private Pricing pricing(PackageRequest request, GiftPackageEntity existing) {
+        if (request.pricingMode() == null) {
+            if (request.price() != null)
+                throw CatalogueRules.invalid("A price requires an explicit pricingMode");
+            return existing == null
+                    ? new Pricing("QUOTE_ONLY", null)
+                    : new Pricing(existing.getPricingMode(), existing.getPrice());
+        }
+        return new Pricing(CatalogueRules.validatePricing(request.pricingMode(), request.price()),
+                request.price());
+    }
+
+    private String resolveTier(String requestedTier, CategoryEntity category, String existingTier) {
+        String tier = requestedTier == null || requestedTier.isBlank()
+                ? existingTier : requestedTier.trim().toUpperCase(java.util.Locale.ROOT);
+        if ((tier == null || tier.isBlank()) && category != null) {
+            String categorySlug = category.getSlug();
+            if (categorySlug != null) {
+                tier = switch (categorySlug.toLowerCase(java.util.Locale.ROOT)) {
+                    case "basic" -> "BASIC";
+                    case "curated" -> "CURATED";
+                    case "premium" -> "PREMIUM";
+                    default -> null;
+                };
+            }
+        }
+        if (!List.of("BASIC", "CURATED", "PREMIUM").contains(tier))
+            throw CatalogueRules.invalid("Package tier must be BASIC, CURATED or PREMIUM");
+        return tier;
     }
 
     private List<ProductEntity> lockAndLoadProducts(List<ResolvedComponent> components) {
@@ -169,14 +219,16 @@ public class AdminGiftPackageService {
     }
 
     private void lockAndLoadCategories(UUID packageCategoryId, List<ProductEntity> componentProducts) {
-        List<UUID> ids = collectCategoryIds(List.of(packageCategoryId), componentProducts);
-        if (categories.lockForShareOrdered(ids).size() != ids.size())
+        List<UUID> ids = collectCategoryIds(packageCategoryId == null ? List.of() : List.of(packageCategoryId),
+                componentProducts);
+        if (!ids.isEmpty() && categories.lockForShareOrdered(ids).size() != ids.size())
             throw categoryNotFound();
     }
 
     private List<UUID> collectCategoryIds(Collection<UUID> baseIds, Collection<ProductEntity> componentProducts) {
         return java.util.stream.Stream.concat(baseIds.stream(),
-                componentProducts.stream().map(ProductEntity::getCategoryId)).distinct().sorted().toList();
+                componentProducts.stream().map(ProductEntity::getCategoryId)).filter(java.util.Objects::nonNull)
+                .distinct().sorted().toList();
     }
 
     private Map<UUID, CategoryEntity> loadCategories(Collection<UUID> packageCategoryIds,
@@ -197,10 +249,13 @@ public class AdminGiftPackageService {
     }
 
     private List<PackageItemEntity> persistComponents(UUID packageId, List<ResolvedComponent> components) {
-        List<PackageItemEntity> rows = components.stream().map(component ->
-                new PackageItemEntity(UUID.randomUUID(), packageId, component.type, component.productId,
-                        component.name, component.description, component.customizationDetails,
-                        component.quantity, component.displayOrder)).toList();
+        List<PackageItemEntity> rows = components.stream().map(component -> {
+            PackageItemEntity row = new PackageItemEntity(UUID.randomUUID(), packageId, component.type,
+                    component.productId, component.name, component.description, component.customizationDetails,
+                    component.quantity, component.displayOrder);
+            row.setOptional(component.optional);
+            return row;
+        }).toList();
         return packageItems.saveAll(rows);
     }
 
@@ -216,16 +271,21 @@ public class AdminGiftPackageService {
                     return new AdminPackageView.ComponentView(component.getId(), component.getComponentType(),
                             component.getProductId(), product == null ? component.getCustomName() : product.getName(),
                             component.getDescription(), component.getCustomizationDetails(),
-                            component.getQuantity(), component.getDisplayOrder());
+                            component.getQuantity(), component.getDisplayOrder(), component.isOptional());
                 }).toList();
-        boolean eligible = giftPackage.isActive() && giftPackage.isAvailable()
-                && category != null && category.isActive()
+        boolean eligible = giftPackage.isActive() && giftPackage.isAvailable() && !components.isEmpty()
                 && components.stream().filter(item -> "PRODUCT".equals(item.getComponentType()))
                         .allMatch(item -> {
                             ProductEntity product = productsById.get(item.getProductId());
                             CategoryEntity productCategory = product == null ? null
                                     : categoriesById.get(product.getCategoryId());
                             return product != null && product.isActive() && product.isAvailable()
+                                    && (product.getVariants() == null || !product.getVariants().isArray()
+                                            || product.getVariants().isEmpty())
+                                    && product.getFulfilmentType() != null
+                                    && (!"READY_STOCK".equals(product.getFulfilmentType())
+                                            || product.getStockQuantity() != null
+                                                    && product.getStockQuantity() > 0)
                                     && productCategory != null && productCategory.isActive();
                         });
         return new AdminPackageView(giftPackage.getId(), giftPackage.getCategoryId(),
@@ -233,7 +293,8 @@ public class AdminGiftPackageService {
                 giftPackage.getShortDescription(), giftPackage.getDescription(), giftPackage.getPricingMode(),
                 giftPackage.getPrice(), giftPackage.getCurrencyCode(), giftPackage.getImageUrl(),
                 giftPackage.getImageAlt(), giftPackage.isAvailable(), giftPackage.isActive(),
-                giftPackage.isFeatured(), eligible, componentViews);
+                giftPackage.isFeatured(), eligible, componentViews, giftPackage.getTier(),
+                giftPackage.getImagePublicId(), giftPackage.getImageMetadata(), giftPackage.getFeaturedImageUrl());
     }
 
     private void ensureSlugAvailable(String slug, UUID currentId) {
@@ -261,6 +322,11 @@ public class AdminGiftPackageService {
     private String clean(String value) { return value.trim(); }
     private String cleanNullable(String value) { return value == null || value.isBlank() ? null : value.trim(); }
 
+    private CategoryEntity findOptionalCategory(UUID id) {
+        return id == null ? null : categories.findById(id).orElseThrow(this::categoryNotFound);
+    }
+
     private record ResolvedComponent(String type, UUID productId, String name, String description,
-            String customizationDetails, int quantity, int displayOrder) {}
+            String customizationDetails, int quantity, int displayOrder, boolean optional) {}
+    private record Pricing(String mode, BigDecimal price) {}
 }

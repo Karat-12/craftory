@@ -16,6 +16,8 @@ public class EnquiryEntity {
     private UUID id;
     @Column(name = "reference_code", insertable = false, updatable = false)
     private String referenceCode;
+    @Column(name = "idempotency_key")
+    private String idempotencyKey;
     @Column(name = "customer_name", nullable = false)
     private String customerName;
     @Column(name = "customer_phone", nullable = false)
@@ -57,6 +59,10 @@ public class EnquiryEntity {
     private String status;
     @Column(name = "admin_notes")
     private String adminNotes;
+    @Column(name = "customer_facing_notes")
+    private String customerFacingNotes;
+    @Column(name = "accepted_amount")
+    private BigDecimal acceptedAmount;
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
     @Column(name = "updated_at", nullable = false)
@@ -95,6 +101,7 @@ public class EnquiryEntity {
     }
     public UUID getId() { return id; }
     public String getReferenceCode() { return referenceCode; }
+    public String getIdempotencyKey() { return idempotencyKey; }
     public String getCustomerName() { return customerName; }
     public String getCustomerPhone() { return customerPhone; }
     public String getCustomerEmail() { return customerEmail; }
@@ -116,8 +123,13 @@ public class EnquiryEntity {
     public boolean isPricingRequiresQuote() { return pricingRequiresQuote; }
     public String getStatus() { return status; }
     public String getAdminNotes() { return adminNotes; }
+    public String getCustomerFacingNotes() { return customerFacingNotes; }
+    public BigDecimal getAcceptedAmount() { return acceptedAmount; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
     public void updateStatus(String nextStatus) { this.status = nextStatus; this.updatedAt = Instant.now(); }
     public void updateAdminNotes(String notes) { this.adminNotes = notes; this.updatedAt = Instant.now(); }
+    public void updateCustomerFacingNotes(String notes) { this.customerFacingNotes = notes; this.updatedAt = Instant.now(); }
+    public void setAcceptedAmount(BigDecimal amount) { this.acceptedAmount = amount; this.updatedAt = Instant.now(); }
+    public void setIdempotencyKey(String key) { this.idempotencyKey = key; }
 }

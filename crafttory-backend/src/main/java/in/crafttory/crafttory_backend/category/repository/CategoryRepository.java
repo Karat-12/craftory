@@ -13,6 +13,7 @@ public interface CategoryRepository extends JpaRepository<CategoryEntity, UUID> 
     List<CategoryEntity> findAllByOrderByDisplayOrderAscNameAsc();
     boolean existsBySlugIgnoreCase(String slug);
     boolean existsBySlugIgnoreCaseAndIdNot(String slug, UUID id);
+    java.util.Optional<CategoryEntity> findBySlugIgnoreCase(String slug);
 
     @Query(value = "select id from public.categories where id = :id for update", nativeQuery = true)
     List<UUID> lockForUpdate(@Param("id") UUID id);

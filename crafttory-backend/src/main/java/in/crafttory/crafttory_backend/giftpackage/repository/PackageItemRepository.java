@@ -11,6 +11,8 @@ import org.springframework.data.repository.query.Param;
 public interface PackageItemRepository extends JpaRepository<PackageItemEntity, UUID> {
     List<PackageItemEntity> findByPackageIdAndActiveTrueOrderByDisplayOrderAscIdAsc(UUID packageId);
     List<PackageItemEntity> findByPackageIdInAndActiveTrueOrderByIdAsc(Collection<UUID> packageIds);
+    List<PackageItemEntity> findByPackageIdInAndActiveTrueOrderByPackageIdAscDisplayOrderAscIdAsc(
+            Collection<UUID> packageIds);
 
     @Query(value = "select id from public.package_items where package_id in (:packageIds) and active = true order by id for share",
             nativeQuery = true)

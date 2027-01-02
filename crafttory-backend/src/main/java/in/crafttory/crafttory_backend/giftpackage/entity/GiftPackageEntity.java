@@ -7,13 +7,17 @@ import jakarta.persistence.Table;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 @Entity
 @Table(name = "gift_packages")
 public class GiftPackageEntity {
     @Id
     private UUID id;
-    @Column(name = "category_id", nullable = false)
+    @Column(name = "category_id")
     private UUID categoryId;
     @Column(nullable = false)
     private String name;
@@ -31,6 +35,15 @@ public class GiftPackageEntity {
     private String imageUrl;
     @Column(name = "image_alt")
     private String imageAlt;
+    @Column(name = "package_tier")
+    private String tier;
+    @Column(name = "image_public_id")
+    private String imagePublicId;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "image_metadata", columnDefinition = "jsonb", nullable = false)
+    private JsonNode imageMetadata;
+    @Column(name = "featured_image_url")
+    private String featuredImageUrl;
     @Column(nullable = false)
     private boolean available;
     @Column(nullable = false)
@@ -72,6 +85,7 @@ public class GiftPackageEntity {
     }
 
     public UUID getId() { return id; }
+    @Deprecated
     public UUID getCategoryId() { return categoryId; }
     public String getName() { return name; }
     public String getSlug() { return slug; }
@@ -85,4 +99,16 @@ public class GiftPackageEntity {
     public boolean isActive() { return active; }
     public boolean isAvailable() { return available; }
     public boolean isFeatured() { return featured; }
+    public String getTier() { return tier; }
+    public String getImagePublicId() { return imagePublicId; }
+    public JsonNode getImageMetadata() { return imageMetadata; }
+    public String getFeaturedImageUrl() { return featuredImageUrl; }
+
+    public void updatePackageMetadata(String tier, String imagePublicId, JsonNode imageMetadata,
+            String featuredImageUrl) {
+        this.tier = tier;
+        this.imagePublicId = imagePublicId;
+        this.imageMetadata = imageMetadata == null ? JsonNodeFactory.instance.objectNode() : imageMetadata;
+        this.featuredImageUrl = featuredImageUrl;
+    }
 }

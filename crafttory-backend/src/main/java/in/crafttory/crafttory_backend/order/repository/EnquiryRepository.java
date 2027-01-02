@@ -11,7 +11,9 @@ import org.springframework.data.repository.query.Param;
 import jakarta.persistence.LockModeType;
 
 public interface EnquiryRepository extends JpaRepository<EnquiryEntity, UUID> {
+    java.util.Optional<EnquiryEntity> findByIdempotencyKey(String idempotencyKey);
     Page<EnquiryEntity> findAllByStatus(String status, Pageable pageable);
+    long countByStatus(String status);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select e from EnquiryEntity e where e.id = :id")

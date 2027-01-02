@@ -2,7 +2,8 @@ package in.crafttory.crafttory_backend.media.service;
 
 public enum ImageResource {
     PRODUCTS("crafttory/products"),
-    PACKAGES("crafttory/packages");
+    PACKAGES("crafttory/packages"),
+    PERSONALIZATION("crafttory/personalizations");
 
     private final String folder;
 

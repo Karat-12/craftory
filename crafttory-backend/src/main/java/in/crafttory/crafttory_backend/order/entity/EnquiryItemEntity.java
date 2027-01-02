@@ -8,6 +8,9 @@ import org.hibernate.annotations.Immutable;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+import tools.jackson.databind.JsonNode;
 
 @Entity
 @Immutable
@@ -37,6 +40,12 @@ public class EnquiryItemEntity {
     private String customizationDetails;
     @Column(name = "line_total_snapshot")
     private BigDecimal lineTotalSnapshot;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "variant_snapshot", columnDefinition = "jsonb", nullable = false)
+    private JsonNode variantSnapshot;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "personalization_snapshot", columnDefinition = "jsonb", nullable = false)
+    private JsonNode personalizationSnapshot;
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
@@ -44,6 +53,13 @@ public class EnquiryItemEntity {
     public EnquiryItemEntity(UUID id, UUID enquiryId, String itemType, UUID productId, UUID packageId,
             String name, String description, int quantity, BigDecimal unitPrice,
             String customizationDetails) {
+        this(id, enquiryId, itemType, productId, packageId, name, description, quantity, unitPrice,
+                customizationDetails, null, null);
+    }
+
+    public EnquiryItemEntity(UUID id, UUID enquiryId, String itemType, UUID productId, UUID packageId,
+            String name, String description, int quantity, BigDecimal unitPrice, String customizationDetails,
+            JsonNode variantSnapshot, JsonNode personalizationSnapshot) {
         this.id = id;
         this.enquiryId = enquiryId;
         this.itemType = itemType;
@@ -55,6 +71,10 @@ public class EnquiryItemEntity {
         this.unitPriceSnapshot = unitPrice;
         this.currencyCode = "INR";
         this.customizationDetails = customizationDetails;
+        this.variantSnapshot = variantSnapshot == null
+                ? tools.jackson.databind.node.JsonNodeFactory.instance.objectNode() : variantSnapshot;
+        this.personalizationSnapshot = personalizationSnapshot == null
+                ? tools.jackson.databind.node.JsonNodeFactory.instance.objectNode() : personalizationSnapshot;
         this.lineTotalSnapshot = unitPrice == null ? null : unitPrice.multiply(BigDecimal.valueOf(quantity));
         this.createdAt = Instant.now();
     }
@@ -69,4 +89,6 @@ public class EnquiryItemEntity {
     public BigDecimal getUnitPriceSnapshot() { return unitPriceSnapshot; }
     public String getCustomizationDetails() { return customizationDetails; }
     public BigDecimal getLineTotalSnapshot() { return lineTotalSnapshot; }
+    public JsonNode getVariantSnapshot() { return variantSnapshot; }
+    public JsonNode getPersonalizationSnapshot() { return personalizationSnapshot; }
 }

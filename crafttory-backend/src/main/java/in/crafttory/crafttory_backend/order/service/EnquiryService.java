@@ -14,6 +14,7 @@ import in.crafttory.crafttory_backend.order.dto.EnquiryResponse;
 import in.crafttory.crafttory_backend.order.entity.EnquiryEntity;
 import in.crafttory.crafttory_backend.order.entity.EnquiryItemComponentEntity;
 import in.crafttory.crafttory_backend.order.entity.EnquiryItemEntity;
+import in.crafttory.crafttory_backend.order.entity.OrderOutboxEntity;
 import in.crafttory.crafttory_backend.order.repository.EnquiryItemComponentRepository;
 import in.crafttory.crafttory_backend.order.repository.EnquiryItemRepository;
 import in.crafttory.crafttory_backend.order.repository.EnquiryRepository;
@@ -30,6 +31,9 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -67,7 +71,19 @@ public class EnquiryService {
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public EnquiryResponse submit(EnquiryRequest request) {
+        return submit(request, null);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public EnquiryResponse submit(EnquiryRequest request, String idempotencyKey) {
         validateRequest(request);
+        String normalizedIdempotencyKey = trimToNull(idempotencyKey);
+        if (normalizedIdempotencyKey != null) {
+            if (normalizedIdempotencyKey.length() > 128)
+                throw badRequest("Idempotency-Key must be 128 characters or fewer");
+            EnquiryEntity existing = enquiries.findByIdempotencyKey(normalizedIdempotencyKey).orElse(null);
+            if (existing != null) return existingPublicResponse(existing);
+        }
         List<EnquiryRequest.Item> requested = request.items();
         List<UUID> packageIds = requested.stream().filter(i -> "PACKAGE".equals(i.type()))
                 .map(EnquiryRequest.Item::packageId).distinct().sorted().toList();
@@ -93,10 +109,8 @@ public class EnquiryService {
                 .collect(Collectors.toMap(ProductEntity::getId, Function.identity()));
         Map<UUID, GiftPackageEntity> packagesById = packages.findAllById(packageIds).stream()
                 .collect(Collectors.toMap(GiftPackageEntity::getId, Function.identity()));
-        List<UUID> categoryIds = java.util.stream.Stream.concat(
-                productsById.values().stream().map(ProductEntity::getCategoryId),
-                packagesById.values().stream().map(GiftPackageEntity::getCategoryId))
-                .distinct().sorted().toList();
+        List<UUID> categoryIds = productsById.values().stream().map(ProductEntity::getCategoryId)
+                .filter(java.util.Objects::nonNull).distinct().sorted().toList();
         if (!categoryIds.isEmpty() && categories.lockForShareOrdered(categoryIds).size() != categoryIds.size())
             throw catalogueUnavailable();
         Map<UUID, CategoryEntity> categoriesById = categories.findAllById(categoryIds).stream()
@@ -111,14 +125,13 @@ public class EnquiryService {
         }
         for (UUID id : packageIds) {
             GiftPackageEntity giftPackage = packagesById.get(id);
-            CategoryEntity packageCategory = giftPackage == null ? null
-                    : categoriesById.get(giftPackage.getCategoryId());
             if (giftPackage == null || !giftPackage.isActive() || !giftPackage.isAvailable()
-                    || packageCategory == null || !packageCategory.isActive())
+                    || componentsByPackage.getOrDefault(id, List.of()).isEmpty())
                 throw catalogueUnavailable();
             List<PackageItemEntity> content = componentsByPackage.getOrDefault(id, List.of());
             if (content.stream().filter(c -> "PRODUCT".equals(c.getComponentType()))
-                    .map(PackageItemEntity::getProductId).map(productsById::get).anyMatch(p -> !eligible(p)))
+                    .map(PackageItemEntity::getProductId).map(productsById::get)
+                    .anyMatch(p -> !eligiblePackageComponent(p)))
                 throw catalogueUnavailable();
         }
 
@@ -151,6 +164,7 @@ public class EnquiryService {
                 address == null ? null : trimToNull(address.postalCode()), address == null ? null : trimToNull(address.countryCode()),
                 delivery.addressProvidedLater(), delivery.requestedDate(), budget, trimToNull(request.message()),
                 hasPricedLines ? knownSubtotal : null, totalEstimate, requiresQuote);
+        persistedEnquiry.setIdempotencyKey(normalizedIdempotencyKey);
         entityManager.persist(persistedEnquiry);
         entityManager.flush();
         entityManager.refresh(persistedEnquiry);
@@ -160,7 +174,8 @@ public class EnquiryService {
         for (ResolvedItem line : resolved) {
             EnquiryItemEntity item = new EnquiryItemEntity(UUID.randomUUID(), persistedEnquiry.getId(),
                     line.type, line.productId, line.packageId, line.name, line.description,
-                    line.quantity, line.price, line.customization);
+                    line.quantity, line.price, line.customization, line.variantSnapshot,
+                    line.personalizationSnapshot);
             entityManager.persist(item);
             savedItems.add(item);
             if ("PACKAGE".equals(line.type)) {
@@ -173,6 +188,9 @@ public class EnquiryService {
                 savedComponents.put(item.getId(), packageSnapshots);
             }
         }
+        entityManager.persist(new OrderOutboxEntity(UUID.randomUUID(), persistedEnquiry.getId(),
+                "ENQUIRY_CREATED", "enquiry:" + persistedEnquiry.getId() + ":created",
+                notificationPayload(persistedEnquiry, resolved, productsById)));
         entityManager.flush();
         return publicResponse(persistedEnquiry, savedItems, savedComponents);
     }
@@ -205,6 +223,10 @@ public class EnquiryService {
     public AdminEnquiryView updateStatus(UUID id, String status) {
         EnquiryStatus next = parseStatus(status);
         EnquiryEntity enquiry = enquiries.findForUpdate(id).orElseThrow(this::notFound);
+        EnquiryStatus current = EnquiryStatus.valueOf(enquiry.getStatus());
+        if (current != next && !allowedTransition(current, next))
+            throw new ApiException(HttpStatus.CONFLICT, "INVALID_STATUS_TRANSITION",
+                    "The enquiry cannot transition from " + current + " to " + next);
         enquiry.updateStatus(next.name());
         return getAdmin(id);
     }
@@ -221,9 +243,11 @@ public class EnquiryService {
         return switch (item.type()) {
             case "PRODUCT" -> {
                 ProductEntity product = productsById.get(item.productId());
+                JsonNode variant = resolveVariant(product, item.variantId());
+                JsonNode personalization = resolvePersonalization(product, item.personalization());
                 yield new ResolvedItem("PRODUCT", product.getId(), null, product.getName(),
-                        product.getDescription(), product.getPrice(), item.quantity(),
-                        trimToNull(item.customizationDetails()), List.of());
+                        product.getDescription(), null, item.quantity(),
+                        trimToNull(item.customizationDetails()), List.of(), variant, personalization);
             }
             case "PACKAGE" -> {
                 GiftPackageEntity giftPackage = packagesById.get(item.packageId());
@@ -231,12 +255,14 @@ public class EnquiryService {
                         Comparator.comparingInt(PackageItemEntity::getDisplayOrder).thenComparing(PackageItemEntity::getId))
                         .toList();
                 yield new ResolvedItem("PACKAGE", null, giftPackage.getId(), giftPackage.getName(),
-                        giftPackage.getDescription(), giftPackage.getPrice(), item.quantity(),
-                        trimToNull(item.customizationDetails()), activeContent);
+                        giftPackage.getDescription(), null, item.quantity(),
+                        trimToNull(item.customizationDetails()), activeContent,
+                        JsonNodeFactory.instance.objectNode(), JsonNodeFactory.instance.objectNode());
             }
             default -> new ResolvedItem("CUSTOM", null, null, item.name().trim(),
                     trimToNull(item.description()), null, item.quantity(),
-                    trimToNull(item.customizationDetails()), List.of());
+                    trimToNull(item.customizationDetails()), List.of(),
+                    JsonNodeFactory.instance.objectNode(), JsonNodeFactory.instance.objectNode());
         };
     }
 
@@ -244,15 +270,21 @@ public class EnquiryService {
             Map<UUID, List<EnquiryItemComponentEntity>> componentRows) {
         List<EnquiryResponse.ItemView> itemViews = itemRows.stream().map(i ->
                 new EnquiryResponse.ItemView(i.getItemType(), i.getItemNameSnapshot(), i.getQuantity(),
-                        i.getUnitPriceSnapshot(), i.getLineTotalSnapshot(),
                         componentRows.getOrDefault(i.getId(), List.of()).stream()
                                 .map(c -> new EnquiryResponse.ComponentView(c.getComponentType(), c.getProductId(),
                                         c.getComponentNameSnapshot(), c.getComponentDescriptionSnapshot(),
                                         c.getComponentQuantitySnapshot(), c.getCustomizationDetailsSnapshot())).toList()))
                 .toList();
-        return new EnquiryResponse(enquiry.getReferenceCode(), enquiry.getStatus(), ACKNOWLEDGEMENT, "INR",
-                new EnquiryResponse.Pricing(enquiry.getKnownSubtotal(), true,
-                        enquiry.getEstimatedTotal(), enquiry.isPricingRequiresQuote()), itemViews);
+        return new EnquiryResponse(enquiry.getReferenceCode(), enquiry.getStatus(), ACKNOWLEDGEMENT, itemViews);
+    }
+
+    private EnquiryResponse existingPublicResponse(EnquiryEntity enquiry) {
+        List<EnquiryItemEntity> itemRows = items.findByEnquiryIdOrderByCreatedAtAscIdAsc(enquiry.getId());
+        Map<UUID, List<EnquiryItemComponentEntity>> componentRows = components
+                .findByEnquiryItemIdInOrderByEnquiryItemIdAscDisplayOrderSnapshotAscIdAsc(
+                        itemRows.stream().map(EnquiryItemEntity::getId).toList())
+                .stream().collect(Collectors.groupingBy(EnquiryItemComponentEntity::getEnquiryItemId));
+        return publicResponse(enquiry, itemRows, componentRows);
     }
 
     private AdminEnquiryView adminView(EnquiryEntity e, List<EnquiryItemEntity> itemRows,
@@ -261,6 +293,7 @@ public class EnquiryService {
                 new AdminEnquiryView.ItemView(i.getId(), i.getItemType(), i.getProductId(), i.getPackageId(),
                         i.getItemNameSnapshot(), i.getDescriptionSnapshot(), i.getQuantity(),
                         i.getUnitPriceSnapshot(), i.getLineTotalSnapshot(), i.getCustomizationDetails(),
+                        i.getVariantSnapshot(), i.getPersonalizationSnapshot(),
                         componentRows.getOrDefault(i.getId(), List.of()).stream()
                                 .map(c -> new AdminEnquiryView.ComponentView(c.getComponentType(), c.getProductId(),
                                         c.getComponentNameSnapshot(), c.getComponentDescriptionSnapshot(),
@@ -274,7 +307,8 @@ public class EnquiryService {
                         e.getDeliveryState(), e.getDeliveryPostalCode(), e.getDeliveryCountryCode()),
                 e.getRequestedDeliveryDate(), e.getBudget(), e.getMessage(), e.getStatus(),
                 e.getAdminNotes(), "INR", e.getKnownSubtotal(), e.getEstimatedTotal(),
-                e.isPricingRequiresQuote(), e.getCreatedAt(), e.getUpdatedAt(), itemViews);
+                e.isPricingRequiresQuote(), e.getCreatedAt(), e.getUpdatedAt(), itemViews,
+                e.getCustomerFacingNotes(), e.getAcceptedAmount());
     }
 
     private AdminEnquiryView.ListItem listView(EnquiryEntity e) {
@@ -294,9 +328,11 @@ public class EnquiryService {
                 case "PRODUCT" -> item.productId() != null && item.packageId() == null
                         && (item.name() == null || item.name().isBlank());
                 case "PACKAGE" -> item.productId() == null && item.packageId() != null
-                        && (item.name() == null || item.name().isBlank());
+                        && (item.name() == null || item.name().isBlank())
+                        && item.variantId() == null && (item.personalization() == null || item.personalization().isEmpty());
                 case "CUSTOM" -> item.productId() == null && item.packageId() == null
-                        && item.name() != null && !item.name().isBlank();
+                        && item.name() != null && !item.name().isBlank() && item.variantId() == null
+                        && (item.personalization() == null || item.personalization().isEmpty());
                 default -> false;
             };
             if (!valid) throw badRequest("Each item must have exactly the fields required by its type");
@@ -316,7 +352,30 @@ public class EnquiryService {
     }
 
     private boolean eligible(ProductEntity product) {
-        return product != null && product.isActive() && product.isAvailable();
+        if (product == null || !product.isActive() || !product.isAvailable()) return false;
+        JsonNode variants = product.getVariants();
+        if (variants != null && variants.isArray() && !variants.isEmpty()) {
+            for (JsonNode variant : variants) {
+                if (!variant.path("active").asBoolean() || !variant.path("available").asBoolean()) continue;
+                String fulfilment = variant.path("fulfilmentType").isNull()
+                        ? product.getFulfilmentType() : variant.path("fulfilmentType").asText();
+                Integer stock = variant.path("stockQuantity").isNumber()
+                        ? variant.path("stockQuantity").intValue() : product.getStockQuantity();
+                if (usableFulfilment(fulfilment, stock)) return true;
+            }
+            return false;
+        }
+        return usableFulfilment(product.getFulfilmentType(), product.getStockQuantity());
+    }
+
+    private boolean usableFulfilment(String fulfilment, Integer stock) {
+        return fulfilment != null && !fulfilment.isBlank()
+                && (!"READY_STOCK".equalsIgnoreCase(fulfilment) || stock != null && stock > 0);
+    }
+
+    private boolean eligiblePackageComponent(ProductEntity product) {
+        JsonNode variants = product == null ? null : product.getVariants();
+        return eligible(product) && (variants == null || !variants.isArray() || variants.isEmpty());
     }
 
     private BigDecimal checkedAmount(BigDecimal amount) {
@@ -327,7 +386,22 @@ public class EnquiryService {
 
     private EnquiryStatus parseStatus(String status) {
         try { return EnquiryStatus.valueOf(status); }
-        catch (RuntimeException exception) { throw badRequest("Status must be one of NEW, CONTACTED, CONFIRMED, IN_PROGRESS, COMPLETED or CANCELLED"); }
+        catch (RuntimeException exception) { throw badRequest("Status must be NEW, CONTACTED, QUOTATION_PREPARED, AWAITING_CUSTOMER_CONFIRMATION, CONFIRMED, IN_PROGRESS, COMPLETED or CANCELLED"); }
+    }
+
+    private boolean allowedTransition(EnquiryStatus from, EnquiryStatus to) {
+        return switch (from) {
+            case NEW -> to == EnquiryStatus.CONTACTED || to == EnquiryStatus.QUOTATION_PREPARED
+                    || to == EnquiryStatus.CANCELLED;
+            case CONTACTED -> to == EnquiryStatus.QUOTATION_PREPARED || to == EnquiryStatus.CANCELLED;
+            case QUOTATION_PREPARED -> to == EnquiryStatus.AWAITING_CUSTOMER_CONFIRMATION
+                    || to == EnquiryStatus.CANCELLED;
+            case AWAITING_CUSTOMER_CONFIRMATION -> to == EnquiryStatus.QUOTATION_PREPARED
+                    || to == EnquiryStatus.CANCELLED;
+            case CONFIRMED -> to == EnquiryStatus.IN_PROGRESS || to == EnquiryStatus.CANCELLED;
+            case IN_PROGRESS -> to == EnquiryStatus.COMPLETED || to == EnquiryStatus.CANCELLED;
+            case COMPLETED, CANCELLED -> false;
+        };
     }
 
     private ApiException catalogueUnavailable() {
@@ -345,5 +419,135 @@ public class EnquiryService {
 
     private record ResolvedItem(String type, UUID productId, UUID packageId, String name,
             String description, BigDecimal price, int quantity, String customization,
-            List<PackageItemEntity> components) {}
+            List<PackageItemEntity> components, JsonNode variantSnapshot, JsonNode personalizationSnapshot) {}
+
+    private JsonNode resolveVariant(ProductEntity product, String variantId) {
+        JsonNode variants = product.getVariants();
+        if (variants == null || !variants.isArray() || variants.isEmpty()) {
+            if (variantId != null) throw badRequest("Selected variant is not configured for this product");
+            return JsonNodeFactory.instance.objectNode();
+        }
+        if (variantId == null) {
+            boolean variantsConfigured = false;
+            for (JsonNode variant : variants) {
+                if (variant.path("active").asBoolean() && variant.path("available").asBoolean())
+                    variantsConfigured = true;
+            }
+            if (variantsConfigured)
+                throw badRequest("Select an available product variant");
+            return JsonNodeFactory.instance.objectNode();
+        }
+        for (JsonNode variant : variants) {
+            String fulfilment = variant.path("fulfilmentType").isNull()
+                    ? product.getFulfilmentType() : variant.path("fulfilmentType").asText();
+            Integer stock = variant.path("stockQuantity").isNumber()
+                    ? variant.path("stockQuantity").intValue() : product.getStockQuantity();
+            if (variantId.equals(variant.path("id").asText())
+                    && variant.path("active").asBoolean() && variant.path("available").asBoolean()
+                    && (!"READY_STOCK".equalsIgnoreCase(fulfilment)
+                            || stock != null && stock > 0)) {
+                return variant.deepCopy();
+            }
+        }
+        throw catalogueUnavailable();
+    }
+
+    private JsonNode resolvePersonalization(ProductEntity product, Map<String, String> values) {
+        JsonNode fields = product.getPersonalizationOptions();
+        Map<String, String> selected = values == null ? Map.of() : values;
+        ObjectNode snapshot = JsonNodeFactory.instance.objectNode();
+        if (fields == null || !fields.isArray()) {
+            if (!selected.isEmpty()) throw badRequest("Personalization is not configured for this product");
+            return snapshot;
+        }
+        java.util.Set<String> accepted = new java.util.HashSet<>();
+        for (JsonNode field : fields) {
+            String key = field.path("key").asText();
+            accepted.add(key);
+            String value = selected.get(key);
+            if (field.path("required").asBoolean() && (value == null || value.isBlank()))
+                throw badRequest("Personalization field '" + key + "' is required");
+            if (value != null) {
+                if (List.of("IMAGE", "IMAGE_UPLOAD", "PHOTO").contains(
+                        field.path("type").asText().toUpperCase(java.util.Locale.ROOT)))
+                    validateCloudinaryImageUrl(value);
+                if (field.path("options").isArray() && field.path("options").size() > 0) {
+                    boolean optionExists = false;
+                    for (JsonNode option : field.path("options")) {
+                        if (option.asText().equals(value)) optionExists = true;
+                    }
+                    if (!optionExists) throw badRequest("Invalid option for personalization field '" + key + "'");
+                }
+                ObjectNode valueSnapshot = snapshot.putObject(key);
+                valueSnapshot.put("label", field.path("label").asText());
+                valueSnapshot.put("type", field.path("type").asText());
+                valueSnapshot.put("value", value);
+            }
+        }
+        if (!accepted.containsAll(selected.keySet()))
+            throw badRequest("Personalization includes a field that is not configured for this product");
+        return snapshot;
+    }
+
+    private void validateCloudinaryImageUrl(String value) {
+        try {
+            java.net.URI uri = java.net.URI.create(value);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || !"res.cloudinary.com".equalsIgnoreCase(uri.getHost())
+                    || uri.getPath() == null || !uri.getPath().contains("/image/upload/"))
+                throw badRequest("Personalization images must use a secure Cloudinary upload URL");
+        } catch (IllegalArgumentException exception) {
+            throw badRequest("Personalization images must use a secure Cloudinary upload URL");
+        }
+    }
+
+    private JsonNode notificationPayload(EnquiryEntity enquiry, List<ResolvedItem> resolved,
+            Map<UUID, ProductEntity> productsById) {
+        ObjectNode payload = JsonNodeFactory.instance.objectNode();
+        payload.put("referenceCode", enquiry.getReferenceCode());
+        payload.put("customerName", enquiry.getCustomerName());
+        payload.put("customerPhone", enquiry.getCustomerPhone());
+        payload.put("customerEmail", enquiry.getCustomerEmail());
+        payload.put("occasion", textOrEmpty(enquiry.getOccasion()));
+        payload.put("recipientName", textOrEmpty(enquiry.getRecipientName()));
+        payload.put("recipientPhone", textOrEmpty(enquiry.getRecipientPhone()));
+        payload.put("requestedDeliveryDate", enquiry.getRequestedDeliveryDate() == null
+                ? "" : enquiry.getRequestedDeliveryDate().toString());
+        payload.put("addressProvidedLater", enquiry.isDeliveryAddressLater());
+        ObjectNode address = payload.putObject("deliveryAddress");
+        address.put("line1", textOrEmpty(enquiry.getDeliveryAddressLine1()));
+        address.put("line2", textOrEmpty(enquiry.getDeliveryAddressLine2()));
+        address.put("city", textOrEmpty(enquiry.getDeliveryCity()));
+        address.put("state", textOrEmpty(enquiry.getDeliveryState()));
+        address.put("postalCode", textOrEmpty(enquiry.getDeliveryPostalCode()));
+        address.put("countryCode", textOrEmpty(enquiry.getDeliveryCountryCode()));
+        payload.put("message", textOrEmpty(enquiry.getMessage()));
+        payload.put("budget", enquiry.getBudget() == null ? "" : enquiry.getBudget().toPlainString());
+        var itemArray = payload.putArray("items");
+        resolved.forEach(item -> {
+            ObjectNode row = itemArray.addObject();
+            row.put("type", item.type);
+            row.put("name", item.name);
+            row.put("description", textOrEmpty(item.description));
+            row.put("quantity", item.quantity);
+            row.put("customizationDetails", textOrEmpty(item.customization));
+            if (!item.variantSnapshot.isEmpty()) row.set("variant", item.variantSnapshot);
+            if (!item.personalizationSnapshot.isEmpty())
+                row.set("personalization", item.personalizationSnapshot);
+            if ("PACKAGE".equals(item.type)) {
+                var contents = row.putArray("components");
+                item.components.stream().sorted(Comparator.comparingInt(PackageItemEntity::getDisplayOrder))
+                        .forEach(component -> {
+                            ObjectNode content = contents.addObject();
+                            content.put("name", componentName(component, productsById));
+                            content.put("type", component.getComponentType());
+                            content.put("quantity", component.getQuantity());
+                            content.put("description", textOrEmpty(component.getDescription()));
+                            content.put("customizationDetails", textOrEmpty(component.getCustomizationDetails()));
+                        });
+            }
+        });
+        return payload;
+    }
+
+    private String textOrEmpty(String value) { return value == null ? "" : value; }
 }
